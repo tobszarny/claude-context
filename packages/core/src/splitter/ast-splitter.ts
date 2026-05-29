@@ -45,7 +45,7 @@ export class AstCodeSplitter implements Splitter {
         // Check if language is supported by AST splitter
         const langConfig = this.getLanguageConfig(language);
         if (!langConfig) {
-            console.log(`📝 Language ${language} not supported by AST, using LangChain splitter for: ${filePath || 'unknown'}`);
+            console.log(`[ASTSplitter] Language '${language}' not supported by AST, using LangChain for: ${filePath || 'unknown'}`);
             return await this.langchainFallback.split(code, language, filePath);
         }
 
@@ -56,7 +56,7 @@ export class AstCodeSplitter implements Splitter {
             const tree = this.parser.parse(code);
 
             if (!tree.rootNode) {
-                console.warn(`[ASTSplitter] ⚠️  Failed to parse AST for ${language}, falling back to LangChain: ${filePath || 'unknown'}`);
+                console.warn(`[ASTSplitter] ⚠️  AST produced no root node for ${language}, falling back to LangChain: ${filePath || 'unknown'}`);
                 return await this.langchainFallback.split(code, language, filePath);
             }
 
@@ -68,7 +68,11 @@ export class AstCodeSplitter implements Splitter {
 
             return refinedChunks;
         } catch (error) {
-            console.warn(`[ASTSplitter] ⚠️  AST splitter failed for ${language}, falling back to LangChain: ${error}`);
+            const errMsg = error instanceof Error ? error.message : String(error);
+            const codeSize = code.length;
+            const codeLines = code.split('\n').length;
+            console.warn(`[ASTSplitter] ⚠️  AST parse failed for ${language} (${codeSize} chars, ${codeLines} lines): ${filePath || 'unknown'} — ${errMsg}`);
+            console.warn(`[ASTSplitter] Falling back to LangChain splitter for: ${filePath || 'unknown'}`);
             return await this.langchainFallback.split(code, language, filePath);
         }
     }
