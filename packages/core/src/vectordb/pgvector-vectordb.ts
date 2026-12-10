@@ -14,6 +14,106 @@ export interface PgvectorConfig {
     poolConfig?: Partial<PoolConfig>;
 }
 
+const FILTER_KEYWORDS = new Set(['in', 'and', 'or', 'not', 'like', 'is', 'null', 'true', 'false']);
+
+/**
+ * Render a raw string value as a PostgreSQL string literal. Values containing
+ * a backslash use the E'' form so the result does not depend on the server's
+ * standard_conforming_strings setting.
+ */
+function toSqlStringLiteral(value: string): string {
+    if (value.includes('\0')) {
+        throw new Error('Filter string literals cannot contain NUL characters');
+    }
+    const quoted = value.replace(/'/g, "''");
+    return value.includes('\\') ? `E'${quoted.replace(/\\/g, '\\\\')}'` : `'${quoted}'`;
+}
+
+/**
+ * Translate a Milvus-style boolean filter (e.g. `relativePath == "src/a.ts"`,
+ * `fileExtension in ['.ts', '.py']`) into a PostgreSQL WHERE expression.
+ *
+ * The expression is scanned token by token so that string literals are
+ * unescaped (`\"`, `\'`, `\\`) and re-quoted for PostgreSQL rather than being
+ * pasted into the SQL text.
+ */
+export function translateFilterToSql(filterExpr: string): string {
+    let sql = '';
+    let i = 0;
+
+    while (i < filterExpr.length) {
+        const ch = filterExpr[i];
+
+        if (ch === '"' || ch === "'") {
+            let value = '';
+            let closed = false;
+            i++;
+            while (i < filterExpr.length) {
+                const c = filterExpr[i];
+                if (c === '\\' && i + 1 < filterExpr.length) {
+                    value += filterExpr[i + 1];
+                    i += 2;
+                } else if (c === ch) {
+                    closed = true;
+                    i++;
+                    break;
+                } else {
+                    value += c;
+                    i++;
+                }
+            }
+            if (!closed) {
+                throw new Error(`Unterminated string literal in filter expression: ${filterExpr}`);
+            }
+            sql += toSqlStringLiteral(value);
+            continue;
+        }
+
+        if (/[A-Za-z_]/.test(ch)) {
+            let end = i + 1;
+            while (end < filterExpr.length && /\w/.test(filterExpr[end])) end++;
+            const word = filterExpr.slice(i, end);
+            sql += FILTER_KEYWORDS.has(word.toLowerCase()) ? word.toUpperCase() : `"${word}"`;
+            i = end;
+            continue;
+        }
+
+        if (ch === '=' && filterExpr[i + 1] === '=') {
+            sql += '=';
+            i += 2;
+            continue;
+        }
+
+        if (ch === '&' && filterExpr[i + 1] === '&') {
+            sql += 'AND';
+            i += 2;
+            continue;
+        }
+
+        if (ch === '|' && filterExpr[i + 1] === '|') {
+            sql += 'OR';
+            i += 2;
+            continue;
+        }
+
+        if (ch === '[' || ch === ']') {
+            sql += ch === '[' ? '(' : ')';
+            i++;
+            continue;
+        }
+
+        if (/[\s\d.,()<>=!]/.test(ch)) {
+            sql += ch;
+            i++;
+            continue;
+        }
+
+        throw new Error(`Unsupported character '${ch}' in filter expression: ${filterExpr}`);
+    }
+
+    return sql;
+}
+
 export class PgvectorDatabase implements VectorDatabase {
     private pool: Pool;
     private pgvectorEnsured: boolean = false;
@@ -32,13 +132,7 @@ export class PgvectorDatabase implements VectorDatabase {
     }
 
     private translateFilter(filterExpr: string): string {
-        let sql = filterExpr;
-        sql = sql.replace(/(\w+)\s+in\s+\[([^\]]+)\]/g, (_match, field, values) => {
-            const items = values.split(',').map((v: string) => v.trim().replace(/^"(.*)"$/, "'$1'"));
-            return `"${field}" IN (${items.join(', ')})`;
-        });
-        sql = sql.replace(/(\w+)\s*==\s*"([^"]*)"/g, '"$1" = \'$2\'');
-        return sql;
+        return translateFilterToSql(filterExpr);
     }
 
     async createCollection(collectionName: string, dimension: number, description?: string): Promise<void> {
