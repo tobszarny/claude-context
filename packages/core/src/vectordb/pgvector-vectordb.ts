@@ -70,7 +70,8 @@ export class PgvectorDatabase implements VectorDatabase {
         `);
 
         if (description) {
-            await this.pool.query(`COMMENT ON TABLE "${collectionName}" IS $1`, [description]);
+            const escapedDescription = description.replace(/'/g, "''");
+            await this.pool.query(`COMMENT ON TABLE "${collectionName}" IS '${escapedDescription}'`);
         }
 
         console.log(`[PgvectorDB] ✅ Collection '${collectionName}' created successfully`);
